@@ -1,0 +1,36 @@
+name: tracker-backend
+services:
+  mongo:
+    image: mongo:7@sha256:1f995ad6fdb93244a1addab1b58f934a0bc2f5643c38e02f5e9d7f0c7d227a7b
+    command: [mongod, --replSet, rs0, --keyFile, /run/secrets/mongo-keyfile, --bind_ip_all]
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: root
+      MONGO_INITDB_ROOT_PASSWORD: ${MONGO_ROOT_PASSWORD:?Run python3 scripts/init_env.py first}
+      MONGO_APP_PASSWORD: ${MONGO_APP_PASSWORD:?Run python3 scripts/init_env.py first}
+    volumes:
+      - mongo-data:/data/db
+      - ${MONGO_KEYFILE:?Set external MongoDB keyfile path}:/run/secrets/mongo-keyfile:ro
+      - ./scripts/mongo-init.js:/docker-entrypoint-initdb.d/tracker.js:ro
+    healthcheck:
+      test: [CMD, mongosh, --quiet, --eval, "quit(db.adminCommand({ping:1}).ok ? 0 : 1)"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    restart: unless-stopped
+  api:
+    build: .
+    image: tracker-api:local
+    environment:
+      HTTP_ADDR: 0.0.0.0:18088
+      MONGO_URI: mongodb://tracker:${MONGO_APP_PASSWORD:?Run python3 scripts/init_env.py first}@mongo:27017/tracker?authSource=tracker&replicaSet=rs0&directConnection=true
+      MONGO_DATABASE: tracker
+      TRUSTED_PROXY_IP: ${TRUSTED_PROXY_IP:-}
+      GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
+    ports:
+      - "${API_BIND_IP:-127.0.0.1}:18088:18088"
+    depends_on:
+      mongo:
+        condition: service_healthy
+    restart: unless-stopped
+volumes:
+  mongo-data:

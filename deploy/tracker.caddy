@@ -1,0 +1,10 @@
+tracker.pmat.pp.ua {
+    tls {
+        issuer acme {
+            disable_http_challenge
+        }
+    }
+    reverse_proxy http://192.168.1.195:18088 {
+        header_up X-Tracker-Client-IP {remote_host}
+    }
+}

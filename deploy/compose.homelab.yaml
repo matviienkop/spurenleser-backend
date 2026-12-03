@@ -1,0 +1,13 @@
+services:
+  mongo:
+    volumes:
+      - type: bind
+        source: /srv/tracker/mongo
+        target: /data/db
+        bind:
+          create_host_path: false
+      - type: bind
+        source: /srv/tracker/mongo-config
+        target: /data/configdb
+        bind:
+          create_host_path: false
