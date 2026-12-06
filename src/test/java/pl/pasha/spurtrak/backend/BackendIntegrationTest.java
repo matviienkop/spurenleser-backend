@@ -185,6 +185,39 @@ class BackendIntegrationTest {
     }
 
     @Test
+    void ownerCanRenameDeviceWithoutChangingIdentityOrTelemetry() throws Exception {
+        Provisioned device = ownedDevice("000000000001");
+        String path = "/v1/devices/" + device.id();
+        call(200, "POST", "/v1/telemetry", device.token(), batch(position(device.id(), 1, Instant.now().minusSeconds(1))));
+
+        Map<String, Object> input = Map.of("name", "  " + "é".repeat(50) + "  ");
+        Map<String, Object> renamed = call(200, "POST", path + "/name", OWNER, input);
+        assertEquals(device.id(), renamed.get("id"));
+        assertEquals("é".repeat(50), renamed.get("name"));
+        assertFalse(renamed.containsKey("token_hash") || renamed.containsKey("owner_id"));
+        assertEquals(renamed, maps(call(200, "GET", "/v1/devices", OWNER, null).get("devices")).getFirst());
+        assertEquals(1L, ((Number) call(200, "GET", path + "/position", OWNER, null).get("seq")).longValue());
+        call(200, "POST", "/v1/telemetry", device.token(), batch(position(device.id(), 2, Instant.now().minusSeconds(1))));
+    }
+
+    @Test
+    void rejectsInvalidAndUnauthorizedDeviceRenames() throws Exception {
+        Provisioned device = ownedDevice("000000000001");
+        String path = "/v1/devices/" + device.id() + "/name";
+        Map<String, Object> input = Map.of("name", "Changed");
+        call(401, "POST", path, device.token(), input);
+        call(404, "POST", path, OTHER, input);
+        call(404, "POST", "/v1/devices/000000000002/name", OWNER, input);
+        call(400, "POST", path, OWNER, Map.of("name", "   "));
+        call(400, "POST", path, OWNER, Map.of("name", "x".repeat(101)));
+        call(400, "POST", path, OWNER, Map.of("name", "é".repeat(51)));
+        assertEquals("Contract tracker", maps(call(200, "GET", "/v1/devices", OWNER, null).get("devices")).getFirst().get("name"));
+        database.getCollection("devices").updateOne(new Document("_id", device.id()),
+                new Document("$set", new Document("deleting", true)));
+        call(404, "POST", path, OWNER, input);
+    }
+
+    @Test
     void telemetryDeduplicatesAndPagesByEventTimeWithTenantIsolation() throws Exception {
         Provisioned device = ownedDevice("000000000001");
         Provisioned other = provision("000000000002");
@@ -313,6 +346,47 @@ class BackendIntegrationTest {
             assertFalse(command.getString("text").contains("SecretCase") || command.getString("text").contains("87654321"));
         }
         call(404, "GET", path, OTHER, null);
+    }
+
+    @Test
+    void settingsSnapshotsJoinAcrossBatchesAndNeverRevertToOlderCommand() throws Exception {
+        Provisioned device = ownedDevice("000000000001");
+        String path = "/v1/devices/" + device.id() + "/commands";
+        Map<String, Object> command = call(201, "POST", path, OWNER, Map.of("text", "GET SETTINGS"));
+        String previous = "OK settings=1 rev=4 record=300 send=300";
+        database.getCollection("devices").updateOne(new Document("_id", device.id()),
+                new Document("$set", new Document("settings", new Document("result", previous).append("received_at", new Date()))));
+        String result = "OK settings=1 rev=5 record=30 send=120 bt=1 roaming=1 owner_set=1 pin_set=1 apn=internet pass_set=1";
+        List<Map<String, Object>> parts = settingsEvents(device.id(), result, 5, 100);
+        call(200, "POST", "/v1/telemetry", device.token(), batch(parts.getLast()));
+        assertEquals(previous, map(call(200, "GET", path, OWNER, null).get("settings")).get("result"));
+        call(200, "POST", "/v1/telemetry", device.token(), batch(parts.getLast()));
+        call(200, "POST", "/v1/telemetry", device.token(), Map.of("events", parts.subList(0, parts.size() - 1)));
+        assertEquals(result, map(call(200, "GET", path, OWNER, null).get("settings")).get("result"));
+        call(204, "POST", "/v1/device/commands/" + command.get("id") + "/result", device.token(), Map.of("result", previous));
+        assertEquals(result, map(call(200, "GET", path, OWNER, null).get("settings")).get("result"));
+        call(200, "POST", "/v1/telemetry", device.token(), Map.of("events", settingsEvents(device.id(), previous, 4, 200)));
+        assertEquals(result, map(call(200, "GET", path, OWNER, null).get("settings")).get("result"));
+        List<Map<String, Object>> corrupt = settingsEvents(device.id(), "OK settings=1 rev=6 record=300", 6, 300);
+        map(corrupt.getFirst().get("data")).put("chunk", "00");
+        call(200, "POST", "/v1/telemetry", device.token(), Map.of("events", corrupt));
+        assertEquals(result, map(call(200, "GET", path, OWNER, null).get("settings")).get("result"));
+        assertEquals(parts.size() + 2, database.getCollection("events").countDocuments(new Document("device", device.id())));
+    }
+
+    private static List<Map<String, Object>> settingsEvents(String device, String result, long revision, long sequence) {
+        byte[] bytes = result.getBytes(StandardCharsets.UTF_8);
+        int total = (bytes.length + 47) / 48;
+        List<Map<String, Object>> events = new ArrayList<>();
+        for (int part = 0; part < total; part++) {
+            Map<String, Object> event = position(device, sequence + part, Instant.now().minusSeconds(1));
+            event.put("type", "settings_part");
+            event.put("source", "config");
+            event.put("data", new HashMap<>(Map.of("snapshot", digest(result), "revision", revision, "part", part,
+                    "total", total, "chunk", HexFormat.of().formatHex(bytes, part * 48, Math.min(bytes.length, (part + 1) * 48)))));
+            events.add(event);
+        }
+        return events;
     }
 
     @Test

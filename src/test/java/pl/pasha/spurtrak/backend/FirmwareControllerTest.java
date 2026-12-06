@@ -6,6 +6,9 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.MessageDigest;
+import java.security.KeyPair;
+import java.security.KeyPairGenerator;
+import java.security.Signature;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HexFormat;
@@ -198,6 +201,73 @@ class FirmwareControllerTest {
         writeCatalog(new ArrayList<>(List.of(higher, release)));
         assertEquals(3L, ((Map<?, ?>) controller.check(request()).getBody()).get("release"));
         assertFalse(FirmwareController.powerAllows(Map.of("external_power", false, "battery_percent", 101)));
+    }
+
+    @Test
+    void signedReleaseExposesSignatureAndChecksItBeforeServing() throws Exception {
+        KeyPair keys = signedRelease();
+        Map<?, ?> manifest = (Map<?, ?>) controller.check(request()).getBody();
+        assertEquals(FirmwareSignatures.ALGORITHM, manifest.get("signature_algorithm"));
+        assertEquals(FirmwareSignatures.KEY_ID, manifest.get("key_id"));
+        assertEquals(release.get("signature"), manifest.get("signature"));
+        assertArrayEquals(image, controller.image(request(), hash).getBody());
+        String signature = (String) release.get("signature");
+        release.put("signature", (signature.startsWith("0") ? "1" : "0") + signature.substring(1));
+        writeCatalog(List.of(release));
+        assertEquals(503, assertThrows(ApiException.class, () -> controller.check(request())).status());
+        release.put("signature", signature);
+        writeCatalog(List.of(release));
+        KeyPairGenerator generator = KeyPairGenerator.getInstance("EC");
+        generator.initialize(256);
+        FirmwareCatalog wrongKey = new FirmwareCatalog(directory.toString(), generator.generateKeyPair().getPublic());
+        assertEquals(503, assertThrows(ApiException.class, () -> wrongKey.image(wrongKey.releases().getFirst())).status());
+        assertTrue(FirmwareSignatures.verify(image, signature, keys.getPublic()));
+    }
+
+    @Test
+    void signedImageCannotBeReplacedEvenWhenCatalogHashIsChanged() throws Exception {
+        signedRelease();
+        byte[] replacement = "replacement-image".getBytes(StandardCharsets.UTF_8);
+        String digest = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(replacement));
+        release.put("sha256", digest);
+        release.put("file", digest + ".bin");
+        release.put("size", replacement.length);
+        Files.write(directory.resolve(digest + ".bin"), replacement);
+        writeCatalog(List.of(release));
+        assertEquals(503, assertThrows(ApiException.class, () -> controller.check(request())).status());
+    }
+
+    @Test
+    void unknownKeysMalformedAndMissingSignaturesFailClosed() throws Exception {
+        signedRelease();
+        release.put("key_id", "unknown-key");
+        writeCatalog(List.of(release));
+        assertEquals(503, assertThrows(ApiException.class, catalog::releases).status());
+        release.put("key_id", FirmwareSignatures.KEY_ID);
+        release.remove("signature");
+        writeCatalog(List.of(release));
+        assertEquals(503, assertThrows(ApiException.class, catalog::releases).status());
+        release.remove("key_id");
+        release.remove("signature_algorithm");
+        release.put("release", 901);
+        writeCatalog(List.of(release));
+        assertEquals(503, assertThrows(ApiException.class, catalog::releases).status());
+    }
+
+    private KeyPair signedRelease() throws Exception {
+        KeyPairGenerator generator = KeyPairGenerator.getInstance("EC");
+        generator.initialize(256);
+        KeyPair keys = generator.generateKeyPair();
+        Signature signer = Signature.getInstance("SHA256withECDSAinP1363Format");
+        signer.initSign(keys.getPrivate());
+        signer.update(image);
+        release.put("signature_algorithm", FirmwareSignatures.ALGORITHM);
+        release.put("key_id", FirmwareSignatures.KEY_ID);
+        release.put("signature", HexFormat.of().formatHex(signer.sign()));
+        writeCatalog(List.of(release));
+        catalog = new FirmwareCatalog(directory.toString(), keys.getPublic());
+        controller = new FirmwareController(store, auth, catalog);
+        return keys;
     }
 
     private void writeCatalog(List<Map<String, Object>> rows) throws Exception {

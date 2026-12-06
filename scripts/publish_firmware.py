@@ -9,13 +9,86 @@ import os
 from pathlib import Path
 import re
 import struct
+import subprocess
 import tempfile
 
 REGISTRY = Path(__file__).resolve().parents[1] / "firmware" / "boards.json"
 IDENTITY_FIELDS = ("board_id", "chip", "layout_id", "project_name")
 FIELDS = set(IDENTITY_FIELDS) | {"version", "release", "sha256", "size", "file"}
+SIGNATURE_FIELDS = {"signature_algorithm", "key_id", "signature"}
+SIGNATURE_ALGORITHM = "ecdsa-p256-sha256"
+SIGNING_KEY_ID = "spurtrak-ota-p256-v1"
+TRUSTED_PUBLIC_KEY = REGISTRY.parent / "ota-signing-public.pem"
 CHIPS = {"esp32": 0}
 LAYOUT_CAPACITIES = {"tracker_ota_v1": 3 * 1024 * 1024}
+
+
+def der_signature_to_raw(der):
+    if len(der) < 8 or der[0] != 0x30 or der[1] != len(der) - 2:
+        raise ValueError("Invalid ECDSA signature encoding")
+    values, offset = [], 2
+    for _ in range(2):
+        if offset + 2 > len(der) or der[offset] != 2:
+            raise ValueError("Invalid ECDSA signature integer")
+        size = der[offset + 1]
+        start, offset = offset + 2, offset + 2 + size
+        value = der[start:offset]
+        if not value or len(value) != size or value[0] & 0x80 or len(value) > 33:
+            raise ValueError("Invalid ECDSA signature integer")
+        if len(value) > 1 and value[0] == 0 and not value[1] & 0x80:
+            raise ValueError("Noncanonical ECDSA signature integer")
+        number = int.from_bytes(value, "big")
+        if not 0 < number < 0xFFFFFFFF00000000FFFFFFFFFFFFFFFFBCE6FAADA7179E84F3B9CAC2FC632551:
+            raise ValueError("Invalid ECDSA signature scalar")
+        values.append(number.to_bytes(32, "big"))
+    if offset != len(der):
+        raise ValueError("Trailing ECDSA signature data")
+    return b"".join(values)
+
+
+def raw_signature_to_der(raw):
+    if len(raw) != 64:
+        raise ValueError("Invalid ECDSA signature length")
+    encoded = bytearray()
+    for value in (raw[:32], raw[32:]):
+        value = value.lstrip(b"\0") or b"\0"
+        if value[0] & 0x80:
+            value = b"\0" + value
+        encoded.extend(bytes((2, len(value))) + value)
+    return bytes((0x30, len(encoded))) + encoded
+
+
+def verify_signature(image, signature):
+    if not isinstance(signature, str) or not re.fullmatch(r"[0-9a-f]{128}", signature):
+        return False
+    with tempfile.NamedTemporaryFile() as output:
+        output.write(raw_signature_to_der(bytes.fromhex(signature)))
+        output.flush()
+        result = subprocess.run(["openssl", "dgst", "-sha256", "-verify", str(TRUSTED_PUBLIC_KEY),
+                                 "-signature", output.name], input=image, capture_output=True)
+    return result.returncode == 0
+
+
+def sign_image(image, signing_key):
+    if not signing_key:
+        raise ValueError("A private signing key is required")
+    key = Path(signing_key)
+    if key.stat().st_mode & 0o077:
+        raise ValueError("Private signing key must not be accessible to group or other users")
+    public = subprocess.run(["openssl", "pkey", "-in", str(key), "-passin", "pass:", "-pubout", "-outform", "DER"],
+                            capture_output=True)
+    trusted = subprocess.run(["openssl", "pkey", "-pubin", "-in", str(TRUSTED_PUBLIC_KEY), "-outform", "DER"],
+                             capture_output=True)
+    if public.returncode or trusted.returncode or public.stdout != trusted.stdout:
+        raise ValueError("Signing key does not match the trusted OTA public key")
+    signed = subprocess.run(["openssl", "dgst", "-sha256", "-sign", str(key), "-passin", "pass:"],
+                            input=image, capture_output=True)
+    if signed.returncode:
+        raise ValueError("Could not sign firmware image")
+    signature = der_signature_to_raw(signed.stdout).hex()
+    if not verify_signature(image, signature):
+        raise ValueError("Generated firmware signature did not verify")
+    return signature
 
 
 def safe_identifier(value, name, maximum=64):
@@ -95,7 +168,7 @@ def validate_image(image, identity, version, release):
             raise ValueError("Invalid appended image digest")
         end += 32
     if end != len(image):
-        raise ValueError("Unexpected trailing image data; signed images are not supported")
+        raise ValueError("Unexpected trailing image data; ESP secure-boot signature trailers are not supported")
 
 
 def read_catalog(path):
@@ -106,14 +179,19 @@ def read_catalog(path):
         raise ValueError("Catalog must be an array")
     releases = set()
     for entry in catalog:
-        if not isinstance(entry, dict) or set(entry) != FIELDS:
+        if not isinstance(entry, dict) or set(entry) not in (FIELDS, FIELDS | SIGNATURE_FIELDS):
             raise ValueError("Invalid existing catalog entry")
+        if set(entry) == FIELDS | SIGNATURE_FIELDS:
+            if entry["signature_algorithm"] != SIGNATURE_ALGORITHM or entry["key_id"] != SIGNING_KEY_ID or not isinstance(entry["signature"], str) or not re.fullmatch(r"[0-9a-f]{128}", entry["signature"]):
+                raise ValueError("Invalid existing catalog signature")
         for field in (*IDENTITY_FIELDS, "version"):
             safe_identifier(entry[field], field, 31 if field in ("version", "project_name") else 64)
         if type(entry["release"]) is not int or entry["release"] <= 0 or type(entry["size"]) is not int or entry["size"] <= 0:
             raise ValueError("Invalid catalog release or size")
         if not isinstance(entry["sha256"], str) or not re.fullmatch(r"[0-9a-f]{64}", entry["sha256"]) or entry["file"] != entry["sha256"] + ".bin":
             raise ValueError("Invalid catalog artifact digest")
+        if set(entry) == FIELDS and entry["release"] > 800:
+            raise ValueError("Unsigned firmware releases above 800 are forbidden")
         key = (entry["board_id"], entry["release"])
         if key in releases:
             raise ValueError("Duplicate release in catalog")
@@ -129,7 +207,7 @@ def sync_directory(directory):
         os.close(descriptor)
 
 
-def publish(image_path, directory, board_id, chip, layout_id, project_name, version, release):
+def publish(image_path, directory, board_id, chip, layout_id, project_name, version, release, signing_key=None, signature=None):
     identity = dict(zip(IDENTITY_FIELDS, (board_id, chip, layout_id, project_name)))
     board_profile(identity)
     safe_identifier(version, "version", 31)
@@ -138,7 +216,14 @@ def publish(image_path, directory, board_id, chip, layout_id, project_name, vers
     image = Path(image_path).read_bytes()
     validate_image(image, identity, version, release)
     digest = hashlib.sha256(image).hexdigest()
-    entry = dict(identity, version=version, release=release, sha256=digest, size=len(image), file=digest + ".bin")
+    if bool(signing_key) == bool(signature):
+        raise ValueError("Exactly one signing key or detached signature is required")
+    if signing_key:
+        signature = sign_image(image, signing_key)
+    elif not verify_signature(image, signature):
+        raise ValueError("Detached signature does not match the image and trusted OTA key")
+    entry = dict(identity, version=version, release=release, sha256=digest, size=len(image), file=digest + ".bin",
+                 signature_algorithm=SIGNATURE_ALGORITHM, key_id=SIGNING_KEY_ID, signature=signature)
     directory = Path(directory)
     directory.mkdir(parents=True, exist_ok=True)
     lock_fd = os.open(directory / ".publish.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
@@ -191,6 +276,9 @@ def main():
     for argument in ("image", "directory", "board-id", "chip", "layout-id", "project-name", "version"):
         parser.add_argument("--" + argument, required=True)
     parser.add_argument("--release", required=True, type=int)
+    signing = parser.add_mutually_exclusive_group(required=True)
+    signing.add_argument("--signing-key")
+    signing.add_argument("--signature")
     arguments = vars(parser.parse_args())
     arguments["image_path"] = arguments.pop("image")
     try:

@@ -1,5 +1,6 @@
 package pl.pasha.spurtrak.backend;
 
+import com.mongodb.client.ClientSession;
 import jakarta.servlet.http.HttpServletRequest;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
@@ -209,23 +210,35 @@ public final class CommandController {
                 .append("deleting", new Document("$ne", true));
         Document filter = new Document(identity).append("commands", new Document("$elemMatch",
                 new Document("id", command).append("state", "queued")));
-        Document pending = store.collection("devices").find(filter).first();
-        Document update = new Document("commands.$.state", state).append("commands.$.result", result)
-                .append("commands.$.finished_at", new Date());
-        for (Document item : commands(pending)) {
-            if (command.equals(item.getString("id"))) {
-                update.append("commands.$.text", redact(item.getString("text")));
-            }
-        }
-        if (state.equals("completed") && result.startsWith("OK settings=1 ")) {
-            update.append("settings", new Document("result", result).append("received_at", new Date()).append("command_id", command));
-        }
-        if (store.collection("devices").updateOne(filter, new Document("$set", update)).getMatchedCount() == 0) {
-            Document duplicate = store.collection("devices").find(new Document(identity).append("commands",
-                    new Document("$elemMatch", new Document("id", command).append("result", result)))).first();
-            if (Objects.isNull(duplicate)) {
-                throw Api.error(409, "command_not_pending");
-            }
+        Date received = new Date();
+        try (ClientSession session = store.client.startSession()) {
+            session.withTransaction(() -> {
+                Document pending = store.collection("devices").find(session, filter).first();
+                if (Objects.isNull(pending)) {
+                    Document duplicate = store.collection("devices").find(session, new Document(identity).append("commands",
+                            new Document("$elemMatch", new Document("id", command).append("result", result)))).first();
+                    if (Objects.isNull(duplicate)) {
+                        throw Api.error(409, "command_not_pending");
+                    }
+                    return true;
+                }
+                Document update = new Document("commands.$.state", state).append("commands.$.result", result)
+                        .append("commands.$.finished_at", received);
+                for (Document item : commands(pending)) {
+                    if (command.equals(item.getString("id"))) {
+                        update.append("commands.$.text", redact(item.getString("text")));
+                    }
+                }
+                if (state.equals("completed") && result.startsWith("OK settings=1 ")) {
+                    Document settings = new Document("result", result).append("revision", SettingsSnapshots.revision(result))
+                            .append("received_at", received).append("command_id", command);
+                    if (SettingsSnapshots.newerOrEqual(settings, pending.get("settings", Document.class))) {
+                        update.append("settings", settings);
+                    }
+                }
+                store.collection("devices").updateOne(session, filter, new Document("$set", update));
+                return true;
+            });
         }
         return Api.response(204, null);
     }

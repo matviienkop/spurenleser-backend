@@ -89,6 +89,7 @@ public final class TelemetryController {
                     throw Api.error(401, "device_authentication_required");
                 }
                 store.collection("events").bulkWrite(session, writes);
+                SettingsSnapshots.ingest(store, session, filter, events.values());
                 return true;
             });
         } catch (MongoException exception) {
@@ -125,6 +126,9 @@ public final class TelemetryController {
                 if (recorded.isBefore(Instant.parse("2000-01-01T00:00:00Z")) || recorded.isAfter(now.plusSeconds(300))) {
                     throw new IllegalArgumentException();
                 }
+            }
+            if (type.equals("settings_part")) {
+                SettingsSnapshots.validate(data);
             }
             if (type.equals("sms_part")) {
                 long part = Api.number(data.get("part"));

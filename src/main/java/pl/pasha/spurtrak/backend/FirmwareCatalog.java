@@ -10,6 +10,7 @@ import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.security.PublicKey;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.HexFormat;
@@ -19,6 +20,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
 @Component
@@ -27,9 +29,19 @@ public class FirmwareCatalog {
     private static final int MAX_CATALOG_BYTES = 1024 * 1024;
     private static final ObjectMapper JSON = new ObjectMapper().enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
     private final Path directory;
+    private final PublicKey signingKey;
+    private static final Set<String> BASE_FIELDS = Set.of("board_id", "chip", "layout_id", "project_name", "version",
+            "release", "sha256", "size", "file");
+    private static final Set<String> SIGNED_FIELDS;
+
+    static {
+        Set<String> fields = new HashSet<>(BASE_FIELDS);
+        fields.addAll(Set.of("signature_algorithm", "key_id", "signature"));
+        SIGNED_FIELDS = Set.copyOf(fields);
+    }
 
     public record Release(String boardId, String chip, String layoutId, String projectName, String version,
-            long release, String sha256, int size, String file) {
+            long release, String sha256, int size, String file, String signatureAlgorithm, String keyId, String signature) {
         Map<String, Object> manifest() {
             Map<String, Object> result = new LinkedHashMap<>();
             result.put("board_id", boardId);
@@ -42,6 +54,11 @@ public class FirmwareCatalog {
             result.put("size", size);
             result.put("file", file);
             result.put("download_path", "/v1/device/firmware/" + sha256 + "/image");
+            if (!signature.isEmpty()) {
+                result.put("signature_algorithm", signatureAlgorithm);
+                result.put("key_id", keyId);
+                result.put("signature", signature);
+            }
             return result;
         }
 
@@ -51,8 +68,14 @@ public class FirmwareCatalog {
         }
     }
 
+    @Autowired
     public FirmwareCatalog(@Value("${FIRMWARE_DIRECTORY:}") String directory) {
+        this(directory, FirmwareSignatures.trustedKey());
+    }
+
+    FirmwareCatalog(String directory, PublicKey signingKey) {
         this.directory = directory.isBlank() ? null : Path.of(directory).toAbsolutePath().normalize();
+        this.signingKey = Objects.requireNonNull(signingKey);
     }
 
     public List<Release> releases() {
@@ -69,8 +92,7 @@ public class FirmwareCatalog {
             Set<String> releaseIds = new HashSet<>();
             Set<String> hashes = new HashSet<>();
             for (Map<String, Object> row : rows) {
-                if (!row.keySet().equals(Set.of("board_id", "chip", "layout_id", "project_name", "version",
-                        "release", "sha256", "size", "file"))) {
+                if (!row.keySet().equals(BASE_FIELDS) && !row.keySet().equals(SIGNED_FIELDS)) {
                     throw new IllegalArgumentException("Invalid catalog fields");
                 }
                 String board = identifier(row.get("board_id"));
@@ -87,7 +109,20 @@ public class FirmwareCatalog {
                         || !hashes.add(hash)) {
                     throw new IllegalArgumentException("Invalid release");
                 }
-                result.add(new Release(board, chip, layout, project, version, release, hash, (int) size, file));
+                String signature = "";
+                if (row.keySet().equals(SIGNED_FIELDS)) {
+                    signature = Api.text(row, "signature");
+                    if (!FirmwareSignatures.ALGORITHM.equals(row.get("signature_algorithm"))
+                            || !FirmwareSignatures.KEY_ID.equals(row.get("key_id")) || !signature.matches("[a-f0-9]{128}")) {
+                        throw new IllegalArgumentException("Invalid firmware signature metadata");
+                    }
+                }
+                if (signature.isEmpty() && release > 800) {
+                    throw new IllegalArgumentException("Unsigned firmware release");
+                }
+                result.add(new Release(board, chip, layout, project, version, release, hash, (int) size, file,
+                        signature.isEmpty() ? "" : FirmwareSignatures.ALGORITHM,
+                        signature.isEmpty() ? "" : FirmwareSignatures.KEY_ID, signature));
             }
             return List.copyOf(result);
         } catch (IOException | RuntimeException exception) {
@@ -101,6 +136,9 @@ public class FirmwareCatalog {
             String hash = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(image));
             if (image.length != release.size() || !hash.equals(release.sha256())) {
                 throw new IllegalArgumentException("Invalid firmware image");
+            }
+            if (!release.signature().isEmpty() && !FirmwareSignatures.verify(image, release.signature(), signingKey)) {
+                throw new IllegalArgumentException("Invalid firmware signature");
             }
             return image;
         } catch (IOException | NoSuchAlgorithmException | RuntimeException exception) {

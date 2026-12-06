@@ -52,6 +52,7 @@ public class Store implements AutoCloseable {
             collection(name).createIndex(new Document("expires_at", 1), new IndexOptions().expireAfter(0L, TimeUnit.SECONDS));
         }
         collection("events").createIndex(new Document("device", 1).append("type", 1).append("data.message_id", 1));
+        collection("events").createIndex(new Document("device", 1).append("type", 1).append("data.snapshot", 1));
         collection("events").createIndex(new Document("device", 1).append("type", 1).append("recorded_at", 1).append("boot", 1).append("seq", 1));
     }
 

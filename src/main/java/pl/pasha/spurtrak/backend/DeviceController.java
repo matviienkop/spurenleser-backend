@@ -21,6 +21,7 @@ import javax.crypto.spec.SecretKeySpec;
 import org.bson.Document;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RestController;
 
@@ -60,8 +61,7 @@ public class DeviceController {
         String id = Api.text(input, "device_id");
         String code = Api.text(input, "claim_code");
         String name = Api.text(input, "name").trim();
-        if (!validDevice(id) || code.isEmpty() || AuthService.byteLength(code) > 128
-                || name.isEmpty() || AuthService.byteLength(name) > 100) {
+        if (!validDevice(id) || code.isEmpty() || AuthService.byteLength(code) > 128 || !validName(name)) {
             throw Api.error(400, "invalid_claim");
         }
         Document device = store.collection("devices").findOneAndUpdate(new Document("_id", id)
@@ -73,6 +73,23 @@ public class DeviceController {
             throw Api.error(409, "claim_unavailable");
         }
         return Api.response(200, publicDevice(device));
+    }
+
+    @PostMapping("/v1/devices/{device}/name")
+    public ResponseEntity<Object> rename(HttpServletRequest request, @PathVariable String device) {
+        String user = auth.user(request);
+        String name = Api.text(Api.body(request, 4096, "name"), "name").trim();
+        if (!validName(name)) {
+            throw Api.error(400, "invalid_device_name");
+        }
+        Document updated = store.collection("devices").findOneAndUpdate(new Document("_id", device)
+                        .append("owner_id", user).append("deleting", new Document("$ne", true)),
+                new Document("$set", new Document("name", name)),
+                new FindOneAndUpdateOptions().returnDocument(ReturnDocument.AFTER));
+        if (Objects.isNull(updated)) {
+            throw Api.error(404, "device_not_found");
+        }
+        return Api.response(200, publicDevice(updated));
     }
 
     @PostMapping("/v1/devices/challenge")
@@ -118,8 +135,8 @@ public class DeviceController {
         String proof = Api.text(input, "proof");
         String name = Api.text(input, "name").trim();
         String phone = Api.text(input, "sim_phone");
-        if (!validDevice(id) || challenge.length() != 64 || proof.length() != 64 || name.isEmpty()
-                || AuthService.byteLength(name) > 100 || (!phone.isEmpty() && !phone.matches("\\+[1-9][0-9]{6,14}"))) {
+        if (!validDevice(id) || challenge.length() != 64 || proof.length() != 64 || !validName(name)
+                || (!phone.isEmpty() && !phone.matches("\\+[1-9][0-9]{6,14}"))) {
             throw Api.error(400, "invalid_claim");
         }
         Document saved = store.collection("device_challenges").find(new Document("_id", challenge).append("user", user)
@@ -162,6 +179,10 @@ public class DeviceController {
 
     static boolean validDevice(String id) {
         return id.matches("[0-9a-f]{12}");
+    }
+
+    private static boolean validName(String name) {
+        return !name.isEmpty() && AuthService.byteLength(name) <= 100;
     }
 
     static Map<String, Object> publicDevice(Document device) {
