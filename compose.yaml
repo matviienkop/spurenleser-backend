@@ -20,6 +20,7 @@ services:
   api:
     build: .
     image: tracker-api:local
+    mem_limit: 768m
     environment:
       HTTP_ADDR: 0.0.0.0:18088
       MONGO_URI: mongodb://tracker:${MONGO_APP_PASSWORD:?Run python3 scripts/init_env.py first}@mongo:27017/tracker?authSource=tracker&replicaSet=rs0&directConnection=true

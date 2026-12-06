@@ -1,6 +1,6 @@
 # Spurtrak backend prototype
 
-Go HTTP API and MongoDB regular collections. A user owns any number of devices;
+Java 25 / Spring Boot 4.2 HTTP API and MongoDB regular collections. A user owns any number of devices;
 each device has one owner. Ownership is enforced on the server for every device
 read. Device credentials authorize ingestion and command polling/results for that device. The API has
 no in-memory sessions, so multiple API processes can share the database.
@@ -29,7 +29,7 @@ to resolve startup problems.
 
 This is a local prototype. External publication requires HTTPS at the reverse
 proxy and an agreed registration/access policy. Email verification, password
-reset, sharing, ownership transfer, device credential rotation and production backup automation are not implemented. Android 0.9.1 and firmware 0.4.1 use this API.
+reset, sharing, ownership transfer, device credential rotation and production backup automation are not implemented. Android 0.10.1 and firmware 0.5.0 use this API.
 
 ## Provision and claim a device
 
@@ -148,12 +148,13 @@ idempotency. It does not configure or communicate with a physical tracker.
 
 ## Development and validation
 
-Requires Go 1.27. Dependencies are pinned by `go.mod` and `go.sum`.
+Requires JDK 25 and system Maven 3.9+. Dependencies and checks are configured in `pom.xml`.
 
 ```sh
-go test ./...
-go vet ./...
-go build ./cmd/...
+mvn test
+mvn checkstyle:check
+mvn pmd:check
+mvn -DskipTests package
 ```
 
 Integration tests require a disposable MongoDB replica set reachable by the test process:
@@ -162,12 +163,12 @@ Integration tests require a disposable MongoDB replica set reachable by the test
 docker run -d --name spurtrak-test-mongo --tmpfs /data/db --tmpfs /data/configdb -p 127.0.0.1:27129:27017 mongo:7 --replSet rs0 --bind_ip_all
 # Once mongosh can connect:
 docker exec spurtrak-test-mongo mongosh --quiet --eval 'rs.initiate({_id:"rs0",members:[{_id:0,host:"localhost:27017"}]})'
-TRACKER_TEST_MONGO_URI='mongodb://127.0.0.1:27129/?replicaSet=rs0&directConnection=true' go test -race -count=1 ./...
+TRACKER_TEST_MONGO_URI='mongodb://127.0.0.1:27129/?replicaSet=rs0&directConnection=true' mvn test
 docker stop spurtrak-test-mongo
 docker rm spurtrak-test-mongo
 ```
 
-The integration test creates a random `tracker_test_...` database and drops only
+The integration test creates a random `tracker_java_contract_...` database and drops only
 that database on completion. Never point it at a shared production deployment.
 Without the environment variable, MongoDB integration tests are explicitly
 skipped. The tests cover separate users, ownership claims, credential separation,
@@ -176,7 +177,17 @@ session persistence, expiry and logout.
 
 For host execution, `MONGO_URI` defaults to `mongodb://127.0.0.1:27128`,
 `MONGO_DATABASE` to `tracker`, and `HTTP_ADDR` to `127.0.0.1:18088`.
-Compose supplies its own private database URI.
+Compose supplies its own private database URI. Run the packaged service with
+`java -jar target/tracker-backend-1.0.0-SNAPSHOT.jar`. The container runs as UID
+10001 with a 384 MiB heap and a 768 MiB total memory limit in Compose.
+
+The Java implementation reads the existing MongoDB collections, BSON password
+hashes, sessions, device credentials and event fingerprints. No database reset,
+reprovisioning or Android/firmware update is required for this migration. Java now
+provides the complete backend; Docker, Compose and CI use the Spring Boot application.
+The obsolete Go implementation has been removed. Keep the previous container image
+for application rollback against the same database. Roll back the API image only,
+without restoring an older database or removing MongoDB storage.
 
 No sharding, streaming platform or analytical database is configured. The
 prototype establishes API ownership and event semantics; it does not claim a
@@ -253,7 +264,7 @@ ssh -F /dev/null root@192.168.1.15 \
 
 Updates: build `tracker-api:local`, transfer with `docker save | ssh ...
 'pct exec 106 -- docker load'`, copy changed compose/support files without `.env`,
-then `docker compose up -d --no-build` inside `/opt/tracker`.
+then `docker compose up -d --no-build --no-deps api` inside `/opt/tracker`.
 Never run `down -v` on the deployed stack. Prototype uses a single MongoDB instance;
 automated backups, redundant replication and load testing remain future work.
 
@@ -357,7 +368,7 @@ The backend web audience remains unchanged; no deployment or secret change neede
 
 MongoDB must run as replica set `rs0` (one member in the current homelab). This enables transactions; it does not provide high availability. Keep the keyfile outside the checkout, mode 0400 and owner 999. Homelab data remains on `/srv/tracker/mongo` and `/srv/tracker/mongo-config`; conversion preserves existing data. Back up before converting an existing standalone deployment. Never remove its volumes to initialize replication.
 
-- `POST /v1/devices/{device}/commands` with user bearer and `{"text":"STATUS"}` queues an owner command; GET on the same path lists states/results. Supported commands: STATUS, LOC, GET CONFIG, GET NETWORK, SET RECORD_INTERVAL and SET SEND_INTERVAL (1–86400 seconds). Up to 32 entries are kept; completed history is pruned when full, pending commands are never evicted.
+- `POST /v1/devices/{device}/commands` with user bearer and `{"text":"STATUS"}` queues an owner command; GET on the same path lists states/results. Supported reads: STATUS, LOC, GET CONFIG, GET NETWORK, GET PHONES and GET SETTINGS. Setting writes exclude RECORD_INTERVAL and SEND_INTERVAL. Up to 32 entries are kept; completed history is pruned when full, pending commands are never evicted.
 - `GET /v1/device/commands/next` uses the device bearer and returns the oldest pending command, or 204. `POST /v1/device/commands/{id}/result` with `{"result":"OK ..."}` acknowledges it. Repeated identical acknowledgements are accepted. Delivery is polled, not instant push. Queued commands have no automatic expiry in this prototype.
 - `GET /v1/devices/{device}/sms` uses the owner session and returns 20 messages with `next_before`/`next_id` pagination. Supply these as `before`/`id`. Incoming non-command PDU fragments are durable events; duplicate fragments are grouped by message digest/part. GSM7/UCS2, including Unicode, are decoded. Radio multipart messages are shown as separate numbered parts. Incomplete uploads remain visible as loading; malformed/binary content is marked unsupported.
 - `DELETE /v1/devices/{device}` requires the owner session. It revokes ingestion and command access before purging events, SMS, challenges, queued commands and metadata. Ingest and challenge transactions write the device document, preventing in-flight requests from resurrecting data after revocation. Failed cleanup can be retried by the owner. Deletion returns 204; future requests with the old device token return 401. Re-adding requires fresh administrative device provisioning and installation of a new key.
@@ -366,8 +377,22 @@ The API never returns the stored device-token hash: it is also a Bluetooth claim
 
 ## Confirmed device settings
 
-The command channel now accepts GET SETTINGS / GET PHONES and validated batch SET for OWNER, PIN, PHONE2–5, RECORD_INTERVAL, SEND_INTERVAL, BT, ROAMING, APN, APN_USER, APN_PASS and SERVER. Parameter names are normalized; values retain case. BLE key operations remain excluded. Concurrent queued GET SETTINGS requests are coalesced per device.
+The command channel now accepts GET SETTINGS / GET PHONES and validated batch SET for OWNER, PIN, PHONE2–5, BT, ROAMING, APN, APN_USER, APN_PASS and SERVER. Parameter names are normalized; values retain case. BLE key operations remain excluded. Concurrent queued GET SETTINGS requests are coalesced per device.
 
 GET `/v1/devices/{device}/commands` also returns `settings: {result, received_at, command_id}` (null before the first full response). It is updated atomically with the matching command acknowledgement, only for a complete `OK settings=1 ...` response. Replaying an older acknowledgement cannot replace a newer snapshot. Snapshots survive bounded command-history pruning and disappear with device deletion.
 
 User-facing command history redacts PIN/APN_PASS, including enqueue responses. The device alone receives the unredacted queued command. Sensitive values are removed from the stored command text when its result is acknowledged; the result and snapshot contain only secret-presence flags. Pending commands necessarily retain their delivery values in the private database and its backups until delivered or the device is deleted.
+
+## Battery telemetry and automatic intervals
+
+GET /v1/devices/{device}/battery returns the latest battery event for the owner
+(404 if absent or not owned). It exposes battery_mv, battery_percent (-1 when
+unknown), cycle_seconds and fix, with recorded_at/received_at timestamps. Battery
+events without a GPS fix or UTC are stored and deduplicated by the existing
+telemetry identity. Positions also retain these fields in their data object.
+
+The API rejects RECORD_INTERVAL and SEND_INTERVAL writes, including mixed SET
+batches, with 400 unsupported_command. Obsolete queued commands are marked failed
+when the device polls and are not delivered to older firmware. Other settings
+and ownership checks remain in force. The fixed threshold and periods are firmware
+policy, not server-configurable parameters.

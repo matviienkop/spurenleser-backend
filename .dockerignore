@@ -2,3 +2,4 @@
 bin
 .git
 coverage.out
+target

@@ -1,14 +1,16 @@
-FROM golang:1.27.4-alpine@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280 AS build
+FROM maven:3.9-eclipse-temurin-25@sha256:96f175708f766ea049ab6c794a85335d238894c75f8eb364bddd98086a5b7cfd AS build
 WORKDIR /src
-COPY go.mod go.sum ./
-RUN go mod download
-COPY . .
-RUN CGO_ENABLED=0 go build -trimpath -o /out/tracker-api ./cmd/tracker-api && \
-    CGO_ENABLED=0 go build -trimpath -o /out/tracker-admin ./cmd/tracker-admin
+COPY pom.xml ./
+COPY config ./config
+COPY src ./src
+RUN mvn -B -DskipTests package
 
-FROM alpine:3.23@sha256:469c9ea410b9215eaee7976ba6c0639039b444be8e5d638f7abbada189971eb2
-RUN apk add --no-cache ca-certificates && adduser -D -u 10001 tracker
-COPY --from=build /out/ /app/
+FROM eclipse-temurin:25-jre-alpine@sha256:7029e62575e8abb072b5d68092bddf5544cbdb22691ad2a7c0a9390e3d58bcf9
+RUN adduser -D -u 10001 tracker
+WORKDIR /app
+COPY --from=build /src/target/tracker-backend-1.0.0-SNAPSHOT.jar /app/tracker-api.jar
+RUN printf '#!/bin/sh\nexec java -jar /app/tracker-api.jar provision "$@"\n' > /app/tracker-admin && chmod 755 /app/tracker-admin
+ENV JAVA_TOOL_OPTIONS="-Xms64m -Xmx384m -XX:MaxMetaspaceSize=192m"
 USER tracker
 EXPOSE 18088
-CMD ["/app/tracker-api"]
+CMD ["java", "-jar", "/app/tracker-api.jar"]
