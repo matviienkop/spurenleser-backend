@@ -1,5 +1,7 @@
 # Spurtrak backend prototype
 
+[Project board](https://github.com/users/matviienkop/projects/2)
+
 Part of [Spurtrak](https://github.com/matviienkop/spurtrak). See the project repository for architecture, hardware and links to the other components.
 
 Java 25 / Spring Boot 4.2 HTTP API and MongoDB regular collections. A user owns any number of devices;
