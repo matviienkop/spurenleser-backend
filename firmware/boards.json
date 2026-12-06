@@ -1,0 +1,8 @@
+[
+  {
+    "board_id": "lilygo_t_sim7000g_20200415",
+    "chip": "esp32",
+    "layout_id": "tracker_ota_v1",
+    "project_name": "spurtrak_tsim7000g_20200415"
+  }
+]

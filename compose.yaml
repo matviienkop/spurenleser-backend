@@ -25,8 +25,11 @@ services:
       HTTP_ADDR: 0.0.0.0:18088
       MONGO_URI: mongodb://tracker:${MONGO_APP_PASSWORD:?Run python3 scripts/init_env.py first}@mongo:27017/tracker?authSource=tracker&replicaSet=rs0&directConnection=true
       MONGO_DATABASE: tracker
+      FIRMWARE_DIRECTORY: /firmware
       TRUSTED_PROXY_IP: ${TRUSTED_PROXY_IP:-}
       GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
+    volumes:
+      - firmware-data:/firmware:ro
     ports:
       - "${API_BIND_IP:-127.0.0.1}:18088:18088"
     depends_on:
@@ -35,3 +38,4 @@ services:
     restart: unless-stopped
 volumes:
   mongo-data:
+  firmware-data:

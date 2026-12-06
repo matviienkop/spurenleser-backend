@@ -11,3 +11,11 @@ services:
         target: /data/configdb
         bind:
           create_host_path: false
+  api:
+    volumes:
+      - type: bind
+        source: /srv/tracker/firmware
+        target: /firmware
+        read_only: true
+        bind:
+          create_host_path: false

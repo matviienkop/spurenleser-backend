@@ -1,5 +1,7 @@
 # Spurtrak backend prototype
 
+Part of [Spurtrak](https://github.com/matviienkop/spurtrak). See the project repository for architecture, hardware and links to the other components.
+
 Java 25 / Spring Boot 4.2 HTTP API and MongoDB regular collections. A user owns any number of devices;
 each device has one owner. Ownership is enforced on the server for every device
 read. Device credentials authorize ingestion and command polling/results for that device. The API has
@@ -359,7 +361,7 @@ The backend web audience remains unchanged; no deployment or secret change neede
   Expired or other-user challenges and incorrect proofs are rejected; endpoints
   are rate limited. Challenges expire via explicit checks plus a TTL index.
 - Factory preparation still uses tracker-admin. Save its JSON outside checkouts
-  with mode0600, then use `tracker-firmware/tools/prepare_cloud_nvs.py` with the
+  with mode0600, then use [`tools/prepare_cloud_nvs.py` in the firmware repository](https://github.com/matviienkop/spurtrak-firmware/blob/main/tools/prepare_cloud_nvs.py) with the
   ESP-IDF Python environment to generate an external NVS seed for a clean device.
   The Android user does not need the legacy claim code. Never publish generated
   NVS, device JSON, firmware flash backups, or the database token hashes.
@@ -396,3 +398,29 @@ batches, with 400 unsupported_command. Obsolete queued commands are marked faile
 when the device polls and are not delivered to older firmware. Other settings
 and ownership checks remain in force. The fixed threshold and periods are firmware
 policy, not server-configurable parameters.
+
+
+## Firmware releases
+
+`POST /v1/device/firmware/check` uses the device bearer and reports board_id,
+chip, layout_id, project_name, version, numeric release, external_power,
+battery_percent and optional failed_release. The first report binds the device's
+hardware identity; later reports cannot silently change it. The API offers only
+a higher compatible release, excluding a known failed release. Updates require
+external power or battery_percent > 70. No offer returns 204.
+
+A successful check returns release metadata and a same-origin download_path.
+`GET /v1/device/firmware/{sha256}/image` requires the same device authentication
+and matching reported hardware. The server verifies artifact length and SHA-256.
+Invalid catalogs fail closed. There is no public artifact upload endpoint.
+
+`FIRMWARE_DIRECTORY` points to a read-only artifact directory. Compose mounts
+`firmware-data` at `/firmware`; the homelab override uses the persistent host path
+`/srv/tracker/firmware`. A missing catalog is an empty release list. Publish through
+`scripts/publish_firmware.py`; see `firmware/README.md` for the board registry,
+embedded identity checks and immutable artifact format. Add a new board explicitly
+and build its own matching firmware rather than relabelling an existing binary.
+
+The embedded Tomcat socket timeout is 600 seconds so firmware downloads can
+continue through slow cellular connections. The 60-second keep-alive timeout
+still applies between requests; the device separately bounds each OTA transfer.
