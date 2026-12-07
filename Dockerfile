@@ -8,7 +8,7 @@ RUN mvn -B -DskipTests package
 FROM eclipse-temurin:25-jre-alpine@sha256:7029e62575e8abb072b5d68092bddf5544cbdb22691ad2a7c0a9390e3d58bcf9
 RUN adduser -D -u 10001 tracker
 WORKDIR /app
-COPY --from=build /src/target/tracker-backend-1.0.0-SNAPSHOT.jar /app/tracker-api.jar
+COPY --from=build /src/target/spurenleser-backend-1.0.0-SNAPSHOT.jar /app/tracker-api.jar
 RUN printf '#!/bin/sh\nexec java -jar /app/tracker-api.jar provision "$@"\n' > /app/tracker-admin && chmod 755 /app/tracker-admin
 ENV JAVA_TOOL_OPTIONS="-Xms64m -Xmx384m -XX:MaxMetaspaceSize=192m"
 USER tracker

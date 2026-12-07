@@ -9,23 +9,29 @@ repository root to initialize a new local database.
 
 ```sh
 python3 scripts/init_env.py
-sudo chown 999:999 "$HOME/.config/spurtrak/secrets/mongo-keyfile"
-docker compose --env-file "$HOME/.config/spurtrak/secrets/backend.env" up -d --wait mongo
-docker compose --env-file "$HOME/.config/spurtrak/secrets/backend.env" exec mongo mongosh --quiet --eval 'db.getSiblingDB("admin").auth(process.env.MONGO_INITDB_ROOT_USERNAME,process.env.MONGO_INITDB_ROOT_PASSWORD); rs.initiate({_id:"rs0",members:[{_id:0,host:"mongo:27017"}]})'
-docker compose --env-file "$HOME/.config/spurtrak/secrets/backend.env" up --build -d api
+sudo chown 999:999 "$HOME/.config/spurenleser/secrets/mongo-keyfile"
+docker compose --env-file "$HOME/.config/spurenleser/secrets/backend.env" up -d --wait mongo
+docker compose --env-file "$HOME/.config/spurenleser/secrets/backend.env" exec mongo mongosh --quiet --eval 'db.getSiblingDB("admin").auth(process.env.MONGO_INITDB_ROOT_USERNAME,process.env.MONGO_INITDB_ROOT_PASSWORD); rs.initiate({_id:"rs0",members:[{_id:0,host:"mongo:27017"}]})'
+docker compose --env-file "$HOME/.config/spurenleser/secrets/backend.env" up --build -d api
 curl --fail --retry 20 --retry-connrefused --retry-delay 1 http://127.0.0.1:18088/readyz
 ```
 
 The API binds to localhost port 18088. MongoDB has no published host port and
 uses a separate application user restricted to the `tracker` database. Local credentials
-are created outside the checkout at `~/.config/spurtrak/secrets/backend.env` with
-mode 0600. To store credentials elsewhere, set `SPURTRAK_BACKEND_ENV_FILE`
+are created outside the checkout at `~/.config/spurenleser/secrets/backend.env` with
+mode 0600. To store credentials elsewhere, set `SPURENLESER_BACKEND_ENV_FILE`
 before generating them and pass that path with `docker compose --env-file` on
 every local command. Keep the environment file with private backups. Editing
 it leaves existing MongoDB credentials in place. The named MongoDB volume
 persists across container restarts.
 
-Run `docker compose --env-file "$HOME/.config/spurtrak/secrets/backend.env" logs api mongo` if readiness fails. Check the keyfile owner and wait for the replica set to elect a primary before starting the API.
+Existing installations should keep using their environment file and keyfile.
+If the new default file is absent, the initializer detects the original
+`~/.config/spurtrak/secrets/backend.env` and leaves its credentials in place.
+It also accepts `SPURTRAK_BACKEND_ENV_FILE` for existing scripts. If you have
+both files, pass the one for the database you are connecting to.
+
+Run `docker compose --env-file "$HOME/.config/spurenleser/secrets/backend.env" logs api mongo` if readiness fails. Check the keyfile owner and wait for the replica set to elect a primary before starting the API.
 
 ## Configuration
 
@@ -55,13 +61,13 @@ python3 -m unittest discover -s scripts -p 'test_publish_firmware.py'
 Run integration tests against a disposable MongoDB replica set reachable by the test process.
 
 ```sh
-docker run -d --name spurtrak-test-mongo --tmpfs /data/db --tmpfs /data/configdb -p 127.0.0.1:27129:27017 mongo:7 --replSet rs0 --bind_ip_all
+docker run -d --name spurenleser-test-mongo --tmpfs /data/db --tmpfs /data/configdb -p 127.0.0.1:27129:27017 mongo:7 --replSet rs0 --bind_ip_all
 # Wait until mongosh can connect before initializing rs0.
-docker exec spurtrak-test-mongo mongosh --quiet --eval 'rs.initiate({_id:"rs0",members:[{_id:0,host:"localhost:27017"}]})'
+docker exec spurenleser-test-mongo mongosh --quiet --eval 'rs.initiate({_id:"rs0",members:[{_id:0,host:"localhost:27017"}]})'
 # Wait until this exits 0 before running the suite.
-docker exec spurtrak-test-mongo mongosh --quiet --eval 'quit(db.hello().isWritablePrimary ? 0 : 1)'
+docker exec spurenleser-test-mongo mongosh --quiet --eval 'quit(db.hello().isWritablePrimary ? 0 : 1)'
 TRACKER_TEST_MONGO_URI='mongodb://127.0.0.1:27129/?replicaSet=rs0&directConnection=true' mvn test
-docker rm -f spurtrak-test-mongo
+docker rm -f spurenleser-test-mongo
 ```
 
 The integration test creates a random `tracker_java_contract_...` database and drops only
@@ -72,7 +78,7 @@ duplicate/conflicting/concurrent uploads, offline backfill, history pagination,
 session persistence, expiry and logout.
 
 To run the application directly, start a reachable MongoDB replica set, set
-`MONGO_URI` and run `java -jar target/tracker-backend-1.0.0-SNAPSHOT.jar`.
+`MONGO_URI` and run `java -jar target/spurenleser-backend-1.0.0-SNAPSHOT.jar`.
 
 CI runs Checkstyle, PMD and the Java suite with a disposable MongoDB replica
 set. It also packages the JAR and builds the container image. See

@@ -142,7 +142,7 @@ def validate_image(image, identity, version, release):
     if descriptor_string(image, 48) != version or descriptor_string(image, 80) != project_name:
         raise ValueError("Image version or embedded project does not match the release")
     if image[288:296] != b"SPUROTA1":
-        raise ValueError("Missing Spurtrak OTA identity descriptor")
+        raise ValueError("Missing Spurenleser OTA identity descriptor")
     for field, offset, size in (("board_id", 296, 48), ("chip", 344, 16), ("layout_id", 360, 32)):
         if descriptor_string(image, offset, size) != identity[field]:
             raise ValueError(f"Embedded {field} does not match the registered board")

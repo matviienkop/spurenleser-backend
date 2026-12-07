@@ -1,6 +1,6 @@
-# Spurtrak backend
+# Spurenleser backend
 
-The Spurtrak backend is a Java 25 and Spring Boot HTTP API backed by MongoDB.
+The Spurenleser backend is a Java 25 and Spring Boot HTTP API backed by MongoDB.
 It receives location and device events from ESP32 trackers, exposes location
 history and diagnostics to the Android app, queues tracker commands, and serves
 compatible signed firmware releases. Each tracker has one owner. User sessions
@@ -21,7 +21,7 @@ development uses JDK 25 and Maven 3.9 or later.
 | [OTA release publication](firmware/README.md) | Board profiles, artifact signing and publishing, device API and release compatibility. |
 | [Deploy and operate the backend](docs/deployment.md) | Compose deployment, TLS, persistent storage, backup boundaries and guest recovery. |
 
-[Project overview and hardware](https://github.com/matviienkop/spurtrak) ·
-[Android app](https://github.com/matviienkop/spurtrak-android-client) ·
-[Tracker firmware](https://github.com/matviienkop/spurtrak-firmware) ·
+[Project overview and hardware](https://github.com/matviienkop/spurenleser) ·
+[Android app](https://github.com/matviienkop/spurenleser-android-client) ·
+[Tracker firmware](https://github.com/matviienkop/spurenleser-firmware) ·
 [Project board](https://github.com/users/matviienkop/projects/2)

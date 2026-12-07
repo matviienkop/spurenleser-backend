@@ -4,7 +4,12 @@ import os
 from pathlib import Path
 import secrets
 
-path = Path(os.environ.get('SPURTRAK_BACKEND_ENV_FILE', Path.home() / '.config/spurtrak/secrets/backend.env')).expanduser()
+configured_path = os.environ.get('SPURENLESER_BACKEND_ENV_FILE') or os.environ.get('SPURTRAK_BACKEND_ENV_FILE')
+legacy_path = Path.home() / '.config/spurtrak/secrets/backend.env'
+default_path = Path.home() / '.config/spurenleser/secrets/backend.env'
+path = Path(configured_path).expanduser() if configured_path else default_path
+if not configured_path and not default_path.exists() and legacy_path.exists():
+    path = legacy_path
 path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
 try:
     fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)

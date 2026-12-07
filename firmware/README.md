@@ -6,7 +6,7 @@ The publisher requires Python 3, OpenSSL and an ESP-IDF application binary.
 [The board registry](boards.json) lists the supported hardware revisions and
 their chip, partition layout and ESP-IDF project names. Add a profile and use
 its matching firmware project when introducing a board. See the [firmware build
-instructions](https://github.com/matviienkop/spurtrak-firmware).
+instructions](https://github.com/matviienkop/spurenleser-firmware).
 
 ## Publish a release
 
@@ -23,7 +23,7 @@ python3 scripts/publish_firmware.py \
   --project-name spurtrak_tsim7000g_20200415 \
   --version 0.9.0 \
   --release 900 \
-  --signing-key /private/spurtrak/ota-signing-p256.pem \
+  --signing-key /path/to/ota-signing-p256.pem \
   --directory /absolute/path/to/firmware-directory
 ```
 
@@ -92,3 +92,6 @@ Run the Python tests from the backend repository root.
 ```sh
 python3 -m unittest discover -s scripts -p 'test_publish_firmware.py' -v
 ```
+
+Existing ESP32 installations use the project name in `boards.json` and
+the signing key ID above for OTA compatibility. Keep both when publishing.

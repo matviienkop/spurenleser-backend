@@ -22,7 +22,7 @@ ten minutes. The API returns a new session and invalidates previous sessions. Pa
 Set up Google sign-in in Google Cloud.
 
 1. Select or create a Google Cloud project and configure Google Auth Platform consent.
-2. Create an Android OAuth client for package `pl.pasha.spurtrak` and the SHA-1 of
+2. Create an Android OAuth client for package `pl.pasha.spurenleser` and the SHA-1 of
    the actual APK signing certificate. Debug and release signing need corresponding
    clients. `./gradlew signingReport` shows the debug fingerprint.
 3. Create a **Web application** OAuth client in the same project. Its client ID
@@ -41,7 +41,7 @@ Local tests use signed test tokens and mocked public keys.
 Use the local administrative command to prepare an unowned device.
 
 ```sh
-docker compose --env-file "$HOME/.config/spurtrak/secrets/backend.env" run --rm api /app/tracker-admin --device 000000000001
+docker compose --env-file "$HOME/.config/spurenleser/secrets/backend.env" run --rm api /app/tracker-admin --device 000000000001
 ```
 
 The command prints `device_id`, a `dev_` token and a one-time `claim_` code.
@@ -71,7 +71,8 @@ that is missing, belongs to another account or is being deleted returns
    and device for five minutes.
 2. Ask the prepared tracker for proof over Bluetooth. The tracker computes
    HMAC-SHA256 with SHA256(device_token) as the key. The signed message is
-   `spurtrak-claim`, a newline and the challenge.
+   `spurtrak-claim`, a newline and the challenge. The original prefix remains
+   part of the device claim protocol.
 3. Submit `device_id`, `challenge`, `proof`, `name` and optional E.164
    `sim_phone` to `POST /v1/devices/claim-bluetooth`.
 
@@ -81,7 +82,7 @@ without changing the device metadata.
 
 To prepare a clean device, run `tracker-admin` and save its JSON outside the
 checkout with mode 0600. Use the ESP-IDF Python environment to run the
-[firmware NVS provisioning tool](https://github.com/matviienkop/spurtrak-firmware/blob/main/tools/prepare_cloud_nvs.py).
+[firmware NVS provisioning tool](https://github.com/matviienkop/spurenleser-firmware/blob/main/tools/prepare_cloud_nvs.py).
 Keep the generated NVS seed, provisioning JSON, flash backups and token
 hashes private. A stored token hash can also generate a Bluetooth claim proof.
 
