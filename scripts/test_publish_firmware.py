@@ -2,6 +2,7 @@ import hashlib
 import json
 from pathlib import Path
 import struct
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -46,15 +47,61 @@ class PublishFirmwareTest(unittest.TestCase):
         self.image = self.root / "application.bin"
         self.image.write_bytes(application())
         self.directory = self.root / "published"
+        self.key = self.root / "signing.pem"
+        self.public = self.root / "public.pem"
+        subprocess.run(["openssl", "genpkey", "-algorithm", "EC", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-out", str(self.key)], check=True, capture_output=True)
+        self.key.chmod(0o600)
+        subprocess.run(["openssl", "pkey", "-in", str(self.key), "-pubout", "-out", str(self.public)], check=True, capture_output=True)
+        trusted = patch.object(publisher, "TRUSTED_PUBLIC_KEY", self.public)
+        trusted.start()
+        self.addCleanup(trusted.stop)
 
     def publish(self, **changes):
-        options = dict(PROFILE, image_path=self.image, directory=self.directory, version="0.7.1", release=701)
+        options = dict(PROFILE, image_path=self.image, directory=self.directory, version="0.7.1", release=701, signing_key=self.key)
         options.update(changes)
         return publisher.publish(**options)
+
+    def test_signed_image_rejects_tamper_missing_key_and_wrong_key(self):
+        image = self.image.read_bytes()
+        signature = publisher.sign_image(image, self.key)
+        self.assertTrue(publisher.verify_signature(image, signature))
+        self.assertFalse(publisher.verify_signature(image + b"tampered", signature))
+        self.assertFalse(publisher.verify_signature(image, "00" * 64))
+        self.assertFalse(publisher.verify_signature(image, signature[:-2]))
+        with self.assertRaises(ValueError):
+            self.publish(signing_key=None)
+        wrong = self.root / "wrong.pem"
+        subprocess.run(["openssl", "genpkey", "-algorithm", "EC", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-out", str(wrong)], check=True, capture_output=True)
+        wrong.chmod(0o600)
+        with self.assertRaisesRegex(ValueError, "does not match"):
+            self.publish(signing_key=wrong)
+        self.key.chmod(0o644)
+        with self.assertRaisesRegex(ValueError, "must not be accessible"):
+            self.publish()
+        self.assertFalse(self.directory.exists())
+
+    def test_detached_signature_publishes_without_private_key(self):
+        signature = publisher.sign_image(self.image.read_bytes(), self.key)
+        with self.assertRaises(ValueError):
+            self.publish(signature=signature)
+        with self.assertRaises(ValueError):
+            self.publish(signing_key=None, signature="00" * 64)
+        metadata = self.publish(signing_key=None, signature=signature)
+        self.assertEqual(signature, metadata["signature"])
+        self.assertEqual(publisher.SIGNING_KEY_ID, metadata["key_id"])
+        self.assertEqual(publisher.SIGNATURE_ALGORITHM, metadata["signature_algorithm"])
+
+    def test_existing_unsigned_release_is_retained_during_transition(self):
+        self.directory.mkdir()
+        legacy = dict(PROFILE, version="0.7.0", release=700, size=1, sha256="a" * 64, file="a" * 64 + ".bin")
+        (self.directory / "catalog.json").write_text(json.dumps([legacy]))
+        self.publish()
+        self.assertEqual(legacy, json.loads((self.directory / "catalog.json").read_text())[0])
 
     def test_artifact_catalog_and_digest_are_consistent(self):
         metadata = self.publish()
         self.assertEqual(hashlib.sha256(self.image.read_bytes()).hexdigest(), metadata["sha256"])
+        self.assertTrue(publisher.verify_signature(self.image.read_bytes(), metadata["signature"]))
         self.assertEqual(self.image.read_bytes(), (self.directory / metadata["file"]).read_bytes())
         self.assertEqual([metadata], json.loads((self.directory / "catalog.json").read_text()))
         self.assertEqual(0o444, (self.directory / metadata["file"]).stat().st_mode & 0o777)

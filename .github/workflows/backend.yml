@@ -19,14 +19,14 @@ jobs:
           cache-dependency-path: pom.xml
       - name: Start disposable replica set
         run: |
-          docker run -d --name spurtrak-test-mongo --tmpfs /data/db --tmpfs /data/configdb -p 127.0.0.1:27129:27017 mongo:7@sha256:1f995ad6fdb93244a1addab1b58f934a0bc2f5643c38e02f5e9d7f0c7d227a7b --replSet rs0 --bind_ip_all
+          docker run -d --name spurenleser-test-mongo --tmpfs /data/db --tmpfs /data/configdb -p 127.0.0.1:27129:27017 mongo:7@sha256:1f995ad6fdb93244a1addab1b58f934a0bc2f5643c38e02f5e9d7f0c7d227a7b --replSet rs0 --bind_ip_all
           for i in $(seq 1 30); do
-            if docker exec spurtrak-test-mongo mongosh --quiet --eval 'quit(db.adminCommand({ping:1}).ok ? 0 : 1)'; then break; fi
+            if docker exec spurenleser-test-mongo mongosh --quiet --eval 'quit(db.adminCommand({ping:1}).ok ? 0 : 1)'; then break; fi
             sleep 1
           done
-          docker exec spurtrak-test-mongo mongosh --quiet --eval 'rs.initiate({_id:"rs0",members:[{_id:0,host:"localhost:27017"}]})'
+          docker exec spurenleser-test-mongo mongosh --quiet --eval 'rs.initiate({_id:"rs0",members:[{_id:0,host:"localhost:27017"}]})'
           for i in $(seq 1 30); do
-            if docker exec spurtrak-test-mongo mongosh --quiet --eval 'quit(db.hello().isWritablePrimary ? 0 : 1)'; then exit 0; fi
+            if docker exec spurenleser-test-mongo mongosh --quiet --eval 'quit(db.hello().isWritablePrimary ? 0 : 1)'; then exit 0; fi
             sleep 1
           done
           exit 1
@@ -39,4 +39,4 @@ jobs:
       - run: docker build -t tracker-api:ci .
       - name: Remove disposable database
         if: always()
-        run: docker rm -f spurtrak-test-mongo || true
+        run: docker rm -f spurenleser-test-mongo || true
